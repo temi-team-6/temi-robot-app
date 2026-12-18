@@ -19,6 +19,7 @@ Temi 로봇에서 도는 앱. 서버(`temi-app-server`)의 `/ws/device`에 Temi 
 | `temi.show` | `idle`, `walk`, `game` 화면. `game`이 `stroop`이면 앱이 게임을 진행한다 | 스트룹이 끝나면 `game.completed` |
 | `temi.goto` | 저장된 위치로 이동. 도착하면 이동 전 고개 각도로 되돌린다 | `temi.arrived` / `temi.goto_failed` |
 | `temi.video_call` | 서버가 준 요양사 이름과 **같은 이름의 Temi 연락처**로 Temi 내장 통화를 건다. 40초 안에 연결이 안 되면 안 받은 것으로 본다 | `video_call.result` |
+| (대기 화면 A·B 버튼) | RFID 카드 리더 대신 쓴다. 누르면 그 어르신 카드(`RFID-A-0001`, `RFID-B-0002`)를 찍은 것과 같다 | `rfid.scanned {tag}` |
 
 - 듣기가 'Temi'일 때만 "헤이 테미"로 들은 말도 `speech.heard`로 보낸다(`OVERRIDE_NLU`라서 Temi가 스스로 대답하지 않는다). 기본인 'Pi 마이크'에서는 보내지 않는다(Pi와 같은 말이 두 번 가지 않게).
 - 연결이 끊기면 1~5초 간격으로 다시 붙고, 25초마다 `ping`을 보낸다. 끊긴 사이의 명령은 서버가 다시 보내지 않으므로, 앱도 남은 말을 버리고 대기 화면으로 돌아간다.
@@ -87,5 +88,5 @@ adb logcat -s TemiRobot ServerLink RobotGateway
 | 보행 화면 전환 | 됨 |
 | 스트룹(데모): 정답·오답·시간 초과 기록 | 됨 |
 | 한국어 음성 인식(`askQuestion`, "헤이 테미") | **아직 안 함.** 사람이 직접 말해야 한다 |
-| 서버가 보낸 `temi.goto` | 아직 안 함. 에이전트가 아직 보내지 않는다(SDK 이동 자체는 예제 앱으로 확인) |
+| 서버가 보낸 `temi.goto` | 아직 안 함. 서버가 검사를 시작할 때 `보행_측정`으로 보낸다(SDK 이동 자체는 예제 앱으로 확인) |
 | 영상통화 | 아직 안 함. 요양사 Temi 연락처 등록이 먼저다 |

@@ -156,7 +156,29 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
         }
     }
 
-    private fun showIdle() = showMessage("걷기 검사", "카드를 찍으면 시작해요")
+    private fun showIdle() {
+        val box = showMessage("걷기 검사", "카드를 찍거나 이름을 누르면 시작해요")
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(0, dp(40), 0, 0)
+        }
+        for ((name, tag) in CARD_BUTTONS) {
+            row.addView(button(name) { scanCard(name, tag) }.apply {
+                textSize = 48f
+                minWidth = dp(200)
+                minHeight = dp(120)
+            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                .apply { setMargins(dp(24), 0, dp(24), 0) })
+        }
+        box.addView(row)
+    }
+
+    private fun scanCard(name: String, tag: String) {
+        val sent = link.send("rfid.scanned", JSONObject().put("tag", tag))
+        notice = if (sent) "$name 카드 대신 버튼으로 시작 요청" else "서버에 연결되지 않아 $name 검사를 시작하지 못했어요"
+        renderStatus()
+    }
 
     private fun showWalk(condition: String, attempt: Int) {
         val title = CONDITIONS[condition] ?: condition
@@ -180,7 +202,7 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
         }
     }
 
-    private fun showMessage(title: String, body: String = "") {
+    private fun showMessage(title: String, body: String = ""): LinearLayout {
         stage.removeAllViews()
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -192,6 +214,7 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
             setPadding(0, dp(24), 0, 0)
         })
         stage.addView(box, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        return box
     }
 
     private fun renderStatus() {
@@ -416,6 +439,7 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
         private const val PREF_INPUT = "speech_input"
         private const val HEARTBEAT_MS = 60_000L
         val REQUIRED_LOCATIONS = listOf("보행_측정", "보행_시작", "보행_끝")
+        val CARD_BUTTONS = listOf("A" to "RFID-A-0001", "B" to "RFID-B-0002")
         val CONDITIONS = mapOf(
             "single" to "평소처럼 걸어 주세요",
             "animals" to "동물 이름을 말하며 걸어 주세요",
