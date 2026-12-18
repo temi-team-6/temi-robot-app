@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- heartbeat에 연결된 와이파이 이름을 넣는다. -->
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
 
     <application
         android:allowBackup="false"
@@ -21,6 +23,10 @@
         <meta-data
             android:name="com.robotemi.sdk.metadata.OVERRIDE_NLU"
             android:value="true" />
+        <!-- 저장된 위치의 좌표·방향을 읽는다(getMapData). 처음 한 번 Temi 화면에서 허용한다. -->
+        <meta-data
+            android:name="com.robotemi.sdk.metadata.PERMISSIONS"
+            android:value="com.robotemi.permission.map" />
 
         <activity
             android:name=".MainActivity"

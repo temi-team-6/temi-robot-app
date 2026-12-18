@@ -12,10 +12,16 @@ import com.robotemi.sdk.listeners.OnRobotReadyListener
 import com.robotemi.sdk.listeners.OnTelepresenceStatusChangedListener
 import com.robotemi.sdk.navigation.listener.OnCurrentPositionChangedListener
 import com.robotemi.sdk.navigation.model.Position
+import com.robotemi.sdk.permission.Permission
 import com.robotemi.sdk.telepresence.CallState
 import org.json.JSONObject
 import java.util.ArrayDeque
+import java.util.Locale
 import java.util.UUID
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.sin
 
 enum class VoiceMode { TEMI_TTS, SERVER_AUDIO }
 
@@ -51,6 +57,8 @@ class RobotGateway(
     private var goingTo: String? = null
     private var tiltBeforeMove: Int? = null
     private var lastTilt: Int? = null
+    private var lastPosition: Position? = null
+    private var restYaw: Float? = null
     private var call: CallWatch? = null
 
     var ready = false
@@ -85,7 +93,27 @@ class RobotGateway(
 
     fun locations(): List<String> = if (ready) robot.locations else emptyList()
 
-    fun saveLocation(name: String): Boolean = ready && robot.saveLocation(name)
+    /** Temi 본체 배터리(잔량 %, 충전 중). 태블릿의 Android 배터리 값(항상 100%)은 본체와 상관없다. */
+    fun battery(): Pair<Int, Boolean>? =
+        if (ready) robot.batteryData?.let { (percent, charging) -> percent to charging } else null
+
+    fun saveLocation(name: String): Boolean {
+        if (!ready) return false
+        // 같은 이름이 있으면 Temi가 덮어쓰기 확인 창을 띄우고, OK를 누를 때까지 이 호출이 앱을 멈춘다. 먼저 지운다.
+        locations().firstOrNull { it.equals(name, ignoreCase = true) }?.let { robot.deleteLocation(it) }
+        return robot.saveLocation(name)
+    }
+
+    /**
+     * 지도 좌표(x, y)로 가서 degrees 방향을 보고 선다. 같은 x, y면 제자리 회전이다.
+     * 런처 16405는 turnBy를 무시하고, 너무 작은 변화(약 10° 미만)도 무시한다.
+     */
+    fun goToPose(x: Float, y: Float, degrees: Float) {
+        robot.goToPosition(Position(x, y, Math.toRadians(degrees.toDouble()).toFloat(), lastTilt ?: 0))
+    }
+
+    /** 손으로 옮긴 뒤 자기 위치를 다시 잡는다(제자리에서 돌며 라이다로 훑는다). */
+    fun repose() = robot.repose()
 
     fun requestKiosk() = robot.requestToBeKioskApp()
 
@@ -230,8 +258,43 @@ class RobotGateway(
     }
 
     override fun onCurrentPositionChanged(position: Position) {
-        if (goingTo == null) lastTilt = position.tiltAngle
+        lastPosition = position
+        if (goingTo != null) {
+            restYaw = null
+            return
+        }
+        lastTilt = position.tiltAngle
+        // 이동 명령 없이 몸이 돌면 기록한다. 저장한 위치의 방향이나 검사 중 카메라 화면이 틀어진 원인을 찾는다.
+        val rest = restYaw
+        if (rest == null) {
+            restYaw = position.yaw
+        } else if (abs(atan2(sin(position.yaw - rest), cos(position.yaw - rest))) > TURN_LOG_RAD) {
+            Log.i(TAG, "turned without goTo: ${degrees(rest)}° -> ${pose(position)}")
+            restYaw = position.yaw
+        }
     }
+
+    /** 저장된 위치별 좌표·방향과 지금 자세. MAP 권한이 없으면 권한을 요청하고 그 사실을 돌려준다. */
+    fun describeLocations(): String {
+        if (robot.checkSelfPermission(Permission.MAP) != Permission.GRANTED) {
+            robot.requestPermissions(listOf(Permission.MAP), MAP_PERMISSION_REQUEST)
+            return "지도 권한을 요청했다. Temi 화면에서 허용한 뒤 다시 실행한다"
+        }
+        val map = robot.getMapData() ?: return "지도 데이터를 읽지 못했다"
+        val saved = map.locations.map { layer ->
+            val p = layer.layerPoses?.firstOrNull()
+            if (p == null) "${layer.layerId}: 좌표 없음"
+            else "${layer.layerId}: x=${fmt(p.x)} y=${fmt(p.y)} 방향=${degrees(p.theta)}°"
+        }
+        val now = lastPosition?.let { "지금: ${pose(it)}" } ?: "지금 자세 모름"
+        return (saved + now).joinToString("\n")
+    }
+
+    private fun pose(p: Position) = "x=${fmt(p.x)} y=${fmt(p.y)} 방향=${degrees(p.yaw)}° 고개=${p.tiltAngle}°"
+
+    private fun fmt(v: Float) = String.format(Locale.US, "%.2f", v)
+
+    private fun degrees(rad: Float) = String.format(Locale.US, "%.0f", Math.toDegrees(rad.toDouble()))
 
     // 영상통화: Temi 내장 통화. 서버의 요양사 이름과 같은 이름의 Temi 연락처로 건다.
 
@@ -288,5 +351,7 @@ class RobotGateway(
     companion object {
         private const val TAG = "RobotGateway"
         private const val CALL_TIMEOUT_MS = 40_000L
+        private const val MAP_PERMISSION_REQUEST = 1
+        private const val TURN_LOG_RAD = 0.26f
     }
 }

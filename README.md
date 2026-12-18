@@ -47,7 +47,11 @@ Temi 로봇에서 도는 앱. 서버(`temi-app-server`)의 `/ws/device`에 Temi 
 화면 아래 상태 줄을 **길게 누르면** 열린다.
 
 - **측정 위치 저장:** Temi를 그 자리에 세운 뒤 `보행_측정`, `보행_시작`, `보행_끝`을 누른다. 세 위치 중 저장 안 된 것은 상태 줄에 계속 표시된다.
-  - `보행_측정`: Pi 카메라(Temi 위)가 4m 구간 전체를 옆에서 보는 자리. 측정 중에는 여기 멈춰 있어야 한다.
+  - `보행_측정`: Pi 카메라(Temi 위) 화면에 4m 구간의 시작선·끝선이 다 들어오는 자리(옆에서든 앞뒤에서든 된다). 측정 중에는 여기 멈춰 있어야 한다.
+  - 저장하면 지금 자리와 방향이 함께 저장되고, 그 위치로 이동하면 그 방향을 보고 선다.
+  - adb로도 저장할 수 있다: `adb shell am start -n kr.hylink.temirobot/.MainActivity --es save_location 보행_측정`. 같은 이름이 있으면 지우고 다시 저장한다.
+  - 손으로 밀어 옮기면 Temi가 자기 위치를 놓칠 수 있다. 그대로 저장하면 Temi가 제자리에서 돌며 위치를 다시 잡고 돈 방향으로 저장된다. 옮긴 뒤 `--es repose 1`로 먼저 위치를 잡고, 자리·방향은 `--es pose x,y,각도`(지도 좌표·절대 방향, 같은 x,y면 제자리 회전)로 맞춘 뒤 저장한다. 런처 16405는 SDK의 `turnBy`를 무시해서 `goToPosition`을 쓴다. 약 10°보다 작은 회전은 무시되고, 이동하면 고개 각도가 바뀔 수 있다.
+  - 저장된 위치별 좌표·방향(0° = 충전대에서 보는 방향)과 지금 자세: `--es dump locations` 뒤 `adb logcat -s TemiRobot`
   - 시작선·끝선 자체는 바닥 표시이고, Pi가 카메라 화면에서 그 위치를 잡는다.
 - **음성 방식 바꾸기**, **듣기 방식 바꾸기**
 - **키오스크 앱으로 지정:** Temi가 켜지면 이 앱이 뜨고 런처로 빠지지 않게 한다. Temi 화면에 확인 창이 뜬다.
@@ -63,7 +67,7 @@ temi.token=<서버 .env의 TEMI_TOKEN>
 
 ```bash
 ./gradlew assembleDebug lintDebug
-adb connect <Temi IP>          # Temi 설정 > 개발자 도구 > ADB 연결
+adb connect <Temi IP>:5555     # IP는 트윈의 'Temi 기기' 칩 또는 GET /api/devices(heartbeats.temi). 앱이 1분마다 알린다
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb shell am start -n kr.hylink.temirobot/.MainActivity
 adb logcat -s TemiRobot ServerLink RobotGateway

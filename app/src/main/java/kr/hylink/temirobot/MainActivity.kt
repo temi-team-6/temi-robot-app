@@ -5,7 +5,10 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
+import android.net.wifi.WifiManager
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.view.Gravity
 import android.view.View
@@ -16,11 +19,16 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.net.Inet4Address
+import java.net.NetworkInterface
 
 class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
 
@@ -35,6 +43,14 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
     private var lastCommand = "-"
     private var notice = ""
     private var demo = false
+    private val http = OkHttpClient()
+    private val main = Handler(Looper.getMainLooper())
+    private val heartbeat = object : Runnable {
+        override fun run() {
+            sendHeartbeat()
+            main.postDelayed(this, HEARTBEAT_MS)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -53,6 +69,7 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
         showIdle()
         applyVoiceExtra(intent)
         renderStatus()
+        main.post(heartbeat)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -61,6 +78,7 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
     }
 
     override fun onDestroy() {
+        main.removeCallbacks(heartbeat)
         link.stop()
         robot.detach()
         super.onDestroy()
@@ -212,10 +230,7 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
             setPadding(0, dp(16), 0, 0)
         })
         val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-        for (name in REQUIRED_LOCATIONS) row.addView(button("$name 저장") {
-            notice = if (robot.saveLocation(name)) "위치 저장함: $name" else "위치 저장 실패: $name"
-            renderStatus()
-        })
+        for (name in REQUIRED_LOCATIONS) row.addView(button("$name 저장") { saveLocation(name) })
         addView(row)
         val more = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
         more.addView(button("음성 방식 바꾸기") {
@@ -298,6 +313,10 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
     /**
      * adb로 바꿀 수 있게 한다: am start -n kr.hylink.temirobot/.MainActivity --es voice server|temi --es input pi|temi
      * --es demo stroop: 서버 없이 스트룹 화면을 띄운다. 결과는 서버로 보내지 않고 로그에만 남긴다.
+     * --es save_location <이름>: 지금 자리와 방향을 그 이름으로 저장한다(설정 화면의 저장 버튼과 같다).
+     *   화면이 다시 만들어질 때 다른 자리가 다시 저장되지 않도록 처리한 뒤 intent에서 지운다.
+     * --es dump locations: 저장된 위치별 좌표·방향과 지금 자세를 로그(TemiRobot)에 남긴다.
+     * --es pose x,y,각도: 지도 좌표로 가서 그 방향을 본다(같은 x,y면 제자리 회전). --es repose 1: 손으로 옮긴 뒤 위치를 다시 잡는다.
      */
     private fun applyVoiceExtra(intent: Intent?) {
         when (intent?.getStringExtra("voice")) {
@@ -312,11 +331,39 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
             demo = true
             showGame(0, "stroop", 1)
         }
+        if (intent?.getStringExtra("repose") != null) {
+            intent.removeExtra("repose")
+            Log.i(TAG, "repose")
+            robot.repose()
+        }
+        intent?.getStringExtra("pose")?.split(",")?.mapNotNull { it.trim().toFloatOrNull() }?.let { v ->
+            intent.removeExtra("pose")
+            if (v.size == 3) {
+                Log.i(TAG, "pose x=${v[0]} y=${v[1]} 방향=${v[2]}")
+                robot.goToPose(v[0], v[1], v[2])
+            } else {
+                Log.w(TAG, "pose needs x,y,degrees")
+            }
+        }
+        if (intent?.getStringExtra("dump") == "locations") {
+            intent.removeExtra("dump")
+            Log.i(TAG, "locations:\n${robot.describeLocations()}")
+        }
+        intent?.getStringExtra("save_location")?.let { name ->
+            intent.removeExtra("save_location")
+            saveLocation(name)
+        }
+    }
+
+    private fun saveLocation(name: String) {
+        notice = if (robot.saveLocation(name)) "위치 저장함: $name" else "위치 저장 실패: $name"
+        Log.i(TAG, notice)
+        renderStatus()
     }
 
     private fun loadVoiceManifest() {
         val request = Request.Builder().url("${robot.voiceBaseUrl}/manifest.json").build()
-        OkHttpClient().newCall(request).enqueue(object : Callback {
+        http.newCall(request).enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
                 Log.w(TAG, "voice manifest failed", e)
             }
@@ -326,6 +373,33 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
                 val json = runCatching { JSONObject(body) }.getOrNull() ?: return
                 val voices = json.keys().asSequence().associateWith { json.getString(it) }
                 runOnUiThread { robot.voices = voices }
+            }
+        })
+    }
+
+    /** 학교 망은 DHCP라 IP가 바뀐다. adb로 붙을 주소를 서버(GET /api/devices, 트윈)에서 볼 수 있게 1분마다 알린다. */
+    private fun sendHeartbeat() {
+        val ips = NetworkInterface.getNetworkInterfaces().toList()
+            .filter { it.isUp && !it.isLoopback }
+            .flatMap { it.inetAddresses.toList() }
+            .filterIsInstance<Inet4Address>()
+            .map { it.hostAddress }
+        @Suppress("DEPRECATION")
+        val ssid = (applicationContext.getSystemService(WIFI_SERVICE) as WifiManager).connectionInfo?.ssid
+            ?.trim('"')?.takeUnless { it.isBlank() || it == "<unknown ssid>" }
+        val body = JSONObject().put("hostname", "temi").put("ips", JSONArray(ips)).put("ssid", ssid ?: JSONObject.NULL)
+        robot.battery()?.let { (percent, charging) -> body.put("battery_percent", percent).put("charging", charging) }
+        val request = Request.Builder().url("${httpBase()}/api/devices/heartbeat")
+            .header("Authorization", "Bearer ${BuildConfig.TEMI_TOKEN}")
+            .post(body.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+        http.newCall(request).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                Log.w(TAG, "heartbeat failed", e)
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                response.use { if (!it.isSuccessful) Log.w(TAG, "heartbeat HTTP ${it.code}") }
             }
         })
     }
@@ -340,6 +414,7 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
         private const val TAG = "TemiRobot"
         private const val PREF_VOICE = "voice_mode"
         private const val PREF_INPUT = "speech_input"
+        private const val HEARTBEAT_MS = 60_000L
         val REQUIRED_LOCATIONS = listOf("보행_측정", "보행_시작", "보행_끝")
         val CONDITIONS = mapOf(
             "single" to "평소처럼 걸어 주세요",
