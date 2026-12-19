@@ -487,7 +487,7 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
         val CONDITIONS = mapOf(
             "single" to "평소처럼 걸어 주세요",
             "animals" to "동물 이름을 말하며 걸어 주세요",
-            "countdown" to "100부터 3씩 거꾸로 세며 걸어 주세요",
+            "countdown" to "100부터 1씩 거꾸로 세며 걸어 주세요",
         )
     }
 }
