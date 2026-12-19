@@ -172,6 +172,20 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
                 .apply { setMargins(dp(24), 0, dp(24), 0) })
         }
         box.addView(row)
+        box.addView(gameButtons())
+    }
+
+    private fun gameButtons() = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER
+        setPadding(0, dp(32), 0, 0)
+        for ((label, type) in GAME_BUTTONS) addView(button(label) { requestGame(label, type) }.apply { textSize = 28f })
+    }
+
+    private fun requestGame(label: String, type: String) {
+        val sent = link.send("game.request", JSONObject().put("game_type", type))
+        notice = if (sent) "$label 요청" else "서버에 연결되지 않아 $label 을(를) 시작하지 못했어요"
+        renderStatus()
     }
 
     private fun scanCard(name: String, tag: String) {
@@ -182,7 +196,8 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
 
     private fun showWalk(condition: String, attempt: Int) {
         val title = CONDITIONS[condition] ?: condition
-        showMessage(title, if (attempt > 1) "한 번 더 해 볼게요 (${attempt}회째)" else "신호가 나면 끝선까지 걸어가세요")
+        val box = showMessage(title, if (attempt > 1) "한 번 더 해 볼게요 (${attempt}회째)" else "신호가 나면 끝선까지 걸어가세요")
+        box.addView(gameButtons())
     }
 
     private fun showGame(gameId: Int, gameType: String, level: Int) {
@@ -368,10 +383,11 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
                 Log.w(TAG, "pose needs x,y,degrees")
             }
         }
-        if (intent?.getStringExtra("dump") == "locations") {
-            intent.removeExtra("dump")
-            Log.i(TAG, "locations:\n${robot.describeLocations()}")
+        when (intent?.getStringExtra("dump")) {
+            "locations" -> Log.i(TAG, "locations:\n${robot.describeLocations()}")
+            "contacts" -> Log.i(TAG, "contacts:\n${robot.describeContacts()}")
         }
+        intent?.removeExtra("dump")
         intent?.getStringExtra("save_location")?.let { name ->
             intent.removeExtra("save_location")
             saveLocation(name)
@@ -440,6 +456,7 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
         private const val HEARTBEAT_MS = 60_000L
         val REQUIRED_LOCATIONS = listOf("보행_측정", "보행_시작", "보행_끝")
         val CARD_BUTTONS = listOf("A" to "RFID-A-0001", "B" to "RFID-B-0002")
+        val GAME_BUTTONS = listOf("두더지 게임" to "whack", "스트룹 게임" to "stroop")
         val CONDITIONS = mapOf(
             "single" to "평소처럼 걸어 주세요",
             "animals" to "동물 이름을 말하며 걸어 주세요",

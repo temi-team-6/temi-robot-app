@@ -290,6 +290,10 @@ class RobotGateway(
         return (saved + now).joinToString("\n")
     }
 
+    /** Temi 연락처 이름과 사용자 ID. 영상통화는 서버가 준 요양사 이름과 이름이 같은 연락처로 건다. */
+    fun describeContacts(): String =
+        robot.allContact.joinToString("\n") { "${it.name} (${it.userId})" }.ifEmpty { "연락처 없음" }
+
     private fun pose(p: Position) = "x=${fmt(p.x)} y=${fmt(p.y)} 방향=${degrees(p.yaw)}° 고개=${p.tiltAngle}°"
 
     private fun fmt(v: Float) = String.format(Locale.US, "%.2f", v)
