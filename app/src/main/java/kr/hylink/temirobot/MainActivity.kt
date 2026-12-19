@@ -158,32 +158,55 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
 
     private fun showIdle() {
         val box = showMessage("걷기 검사", "카드를 찍거나 이름을 누르면 시작해요")
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setPadding(0, dp(40), 0, 0)
-        }
+        box.addView(residentButtons { name, tag -> scanCard(name, tag) })
+        box.addView(gameButtons { label, type -> pickPlayer(label, type) })
+    }
+
+    private fun residentButtons(onPick: (String, String) -> Unit) = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER
+        setPadding(0, dp(40), 0, 0)
         for ((name, tag) in CARD_BUTTONS) {
-            row.addView(button(name) { scanCard(name, tag) }.apply {
+            addView(button(name) { onPick(name, tag) }.apply {
                 textSize = 48f
                 minWidth = dp(200)
                 minHeight = dp(120)
             }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
                 .apply { setMargins(dp(24), 0, dp(24), 0) })
         }
-        box.addView(row)
-        box.addView(gameButtons())
     }
 
-    private fun gameButtons() = LinearLayout(this).apply {
+    private fun gameButtons(onPick: (String, String) -> Unit) = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER
         setPadding(0, dp(32), 0, 0)
-        for ((label, type) in GAME_BUTTONS) addView(button(label) { requestGame(label, type) }.apply { textSize = 28f })
+        for ((label, type) in GAME_BUTTONS) addView(button(label) { onPick(label, type) }.apply { textSize = 28f })
     }
 
-    private fun requestGame(label: String, type: String) {
-        val sent = link.send("game.request", JSONObject().put("game_type", type))
+    /** 검사가 없을 때의 게임 버튼: 누가 할지 먼저 고르고, 서버가 그 어르신의 게임 검사를 연다. */
+    private fun pickPlayer(label: String, type: String) {
+        val box = showMessage(label, "누가 하시나요?")
+        box.addView(residentButtons { _, tag ->
+            requestGame(label, type, tag)
+            idleIfStillShown(showMessage(label, "잠시만 기다려 주세요"))
+        })
+        box.addView(LinearLayout(this).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, dp(32), 0, 0)
+            addView(button("취소") { showIdle() }.apply { textSize = 28f })
+        })
+        idleIfStillShown(box)
+    }
+
+    /** 서버가 다른 화면을 띄우지 않고 그대로 두면 처음 화면으로 돌아간다. */
+    private fun idleIfStillShown(view: LinearLayout) {
+        main.postDelayed({ if (stage.getChildAt(0) === view) showIdle() }, PICK_TIMEOUT_MS)
+    }
+
+    private fun requestGame(label: String, type: String, tag: String?) {
+        val payload = JSONObject().put("game_type", type)
+        if (tag != null) payload.put("tag", tag)
+        val sent = link.send("game.request", payload)
         notice = if (sent) "$label 요청" else "서버에 연결되지 않아 $label 을(를) 시작하지 못했어요"
         renderStatus()
     }
@@ -197,7 +220,7 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
     private fun showWalk(condition: String, attempt: Int) {
         val title = CONDITIONS[condition] ?: condition
         val box = showMessage(title, if (attempt > 1) "한 번 더 해 볼게요 (${attempt}회째)" else "신호가 나면 끝선까지 걸어가세요")
-        box.addView(gameButtons())
+        box.addView(gameButtons { label, type -> requestGame(label, type, null) })
     }
 
     private fun showGame(gameId: Int, gameType: String, level: Int) {
@@ -283,9 +306,12 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
     }
 
     private fun buildLayout(): View {
-        val root = FrameLayout(this)
+        val root = FrameLayout(this).apply { setBackgroundColor(Color.WHITE) }
+        // 상태 줄은 화면 아래에 따로 둔다: 게임 화면 위에 겹치면 아래쪽 버튼(스트룹 "시작하기")을 가린다
+        val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        root.addView(column, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         stage = FrameLayout(this)
-        root.addView(stage, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        column.addView(stage, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
         speech = text("", 40f, color = Color.WHITE).apply {
             setBackgroundColor(Color.argb(0xE6, 0x17, 0x70, 0x6F))
@@ -304,7 +330,7 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
                 true
             }
         }
-        root.addView(status, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
+        column.addView(status, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
         setup = buildSetup()
         root.addView(setup, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
@@ -454,6 +480,7 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
         private const val PREF_VOICE = "voice_mode"
         private const val PREF_INPUT = "speech_input"
         private const val HEARTBEAT_MS = 60_000L
+        private const val PICK_TIMEOUT_MS = 30_000L
         val REQUIRED_LOCATIONS = listOf("보행_측정", "보행_시작", "보행_끝")
         val CARD_BUTTONS = listOf("A" to "RFID-A-0001", "B" to "RFID-B-0002")
         val GAME_BUTTONS = listOf("두더지 게임" to "whack", "스트룹 게임" to "stroop")
