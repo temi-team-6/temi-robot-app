@@ -5,6 +5,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.net.wifi.WifiManager
 import android.os.Bundle
 import android.os.Handler
@@ -12,6 +14,7 @@ import android.os.Looper
 import android.util.Log
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
@@ -39,7 +42,10 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
     private lateinit var status: TextView
     private lateinit var setup: LinearLayout
     private lateinit var setupInfo: TextView
-    private var face: FaceView? = null
+    private lateinit var face: FaceView
+    private lateinit var root: FrameLayout
+    private lateinit var themeButton: Button
+    private var light = false
     private var connected = false
     private var lastCommand = "-"
     private var notice = ""
@@ -56,6 +62,7 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        light = getPreferences(MODE_PRIVATE).getBoolean(PREF_LIGHT, false)
         setContentView(buildLayout())
 
         robot = RobotGateway({ type, payload, replyTo -> link.send(type, payload, replyTo) }, this)
@@ -127,20 +134,24 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
         renderStatus()
     }
 
-    override fun onSaying(text: String?) {
+    override fun onSaying(text: String?, ask: Boolean) {
         if (text != null) speech.text = text
         speech.visibility = if (text == null) View.INVISIBLE else View.VISIBLE
-        face?.talking = text != null
+        face.saying(text, ask)
     }
 
     override fun onHeard(text: String) {
         notice = "들은 말: $text"
+        face.heard()
         renderStatus()
     }
 
     override fun onCall(name: String?, state: String?) {
-        if (name == null) return
-        if (state == "ringing") showMessage("$name 선생님께\n연결하고 있어요")
+        if (name == null) {
+            face.screen(FaceView.Mood.IDLE)
+            return
+        }
+        if (state == "ringing") showMessage("$name 선생님께\n연결하고 있어요", mood = FaceView.Mood.CALL)
     }
 
     override fun onNotice(text: String) {
@@ -159,52 +170,16 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
     }
 
     private fun showIdle() {
-        val box = showMessage("", "카드를 찍거나 이름을 누르면 시작해요")
-        // 말풍선 띠가 화면 위를 덮으므로 얼굴은 그 아래에서 그린다
-        val idleFace = FaceView(this).apply {
-            setPadding(0, dp(110), 0, dp(8))
-            talking = speech.visibility == View.VISIBLE
-        }
-        face = idleFace
-        box.addView(idleFace, 0, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
-        box.addView(residentButtons { name, tag -> scanCard(name, tag) })
-        box.addView(gameButtons { label, type -> pickPlayer(label, type) })
-        box.setPadding(0, 0, 0, dp(32))
-    }
-
-    private fun residentButtons(onPick: (String, String) -> Unit) = LinearLayout(this).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER
-        setPadding(0, dp(40), 0, 0)
-        for ((name, tag) in CARD_BUTTONS) {
-            addView(button(name) { onPick(name, tag) }.apply {
-                textSize = 48f
-                minWidth = dp(200)
-                minHeight = dp(120)
-            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-                .apply { setMargins(dp(24), 0, dp(24), 0) })
-        }
-    }
-
-    private fun gameButtons(onPick: (String, String) -> Unit) = LinearLayout(this).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER
-        setPadding(0, dp(32), 0, 0)
-        for ((label, type) in GAME_BUTTONS) addView(button(label) { onPick(label, type) }.apply { textSize = 28f })
+        showMessage("", "카드를 찍거나 이름을 누르면 시작해요",
+            onResident = { name, tag -> scanCard(name, tag) }, onGame = { label, type -> pickPlayer(label, type) })
     }
 
     /** 검사가 없을 때의 게임 버튼: 누가 할지 먼저 고르고, 서버가 그 어르신의 게임 검사를 연다. */
     private fun pickPlayer(label: String, type: String) {
-        val box = showMessage(label, "누가 하시나요?")
-        box.addView(residentButtons { _, tag ->
+        val box = showMessage(label, "누가 하시나요?", onResident = { _, tag ->
             requestGame(label, type, tag)
             idleIfStillShown(showMessage(label, "잠시만 기다려 주세요"))
-        })
-        box.addView(LinearLayout(this).apply {
-            gravity = Gravity.CENTER
-            setPadding(0, dp(32), 0, 0)
-            addView(button("취소") { showIdle() }.apply { textSize = 28f })
-        })
+        }, onCancel = { showIdle() })
         idleIfStillShown(box)
     }
 
@@ -229,8 +204,8 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
 
     private fun showWalk(condition: String, attempt: Int) {
         val title = CONDITIONS[condition] ?: condition
-        val box = showMessage(title, if (attempt > 1) "한 번 더 해 볼게요 (${attempt}회째)" else "신호가 나면 끝선까지 걸어가세요")
-        box.addView(gameButtons { label, type -> requestGame(label, type, null) })
+        showMessage(title, if (attempt > 1) "한 번 더 해 볼게요 (${attempt}회째)" else "신호가 나면 끝선까지 걸어가세요",
+            onGame = { label, type -> requestGame(label, type, null) })
     }
 
     private fun showGame(gameId: Int, gameType: String, level: Int) {
@@ -242,7 +217,7 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
                     else Log.i(TAG, "demo stroop result (not sent): $result")
                 }, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
             }
-            "whack" -> showMessage("두더지 잡기", "앞에 있는 버튼 패드로 해 주세요")
+            "whack" -> showMessage("두더지 잡기", "앞에 있는 버튼 패드로 해 주세요", FaceView.Mood.FOCUS)
             else -> {
                 showMessage("준비 중인 게임", gameType)
                 notice = "이 앱에서 아직 만들지 않은 게임: $gameType"
@@ -250,21 +225,55 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
         }
     }
 
-    private fun showMessage(title: String, body: String = ""): LinearLayout {
+    /**
+     * 가운데는 얼굴과 안내 글, 왼쪽 칸은 어르신 A·B, 오른쪽 칸은 게임(또는 취소) 버튼. 버튼이 없어도 양쪽 칸을 비워 두어
+     * 얼굴 크기와 자리가 화면마다 같다. 같은 얼굴을 옮겨 달아 표정이 끊기지 않게 한다. 스트룹 화면만 얼굴이 없다.
+     */
+    private fun showMessage(
+        title: String,
+        body: String = "",
+        mood: FaceView.Mood = FaceView.Mood.IDLE,
+        onResident: ((String, String) -> Unit)? = null,
+        onGame: ((String, String) -> Unit)? = null,
+        onCancel: (() -> Unit)? = null,
+    ): LinearLayout {
         stage.removeAllViews()
-        val box = LinearLayout(this).apply {
+        val center = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setBackgroundColor(Color.WHITE)
+            setPadding(0, 0, 0, dp(32))
         }
-        face = null
-        if (title.isNotEmpty()) box.addView(text(title, 64f, bold = true))
-        if (body.isNotEmpty()) box.addView(text(body, 36f, color = Color.rgb(0x55, 0x55, 0x55)).apply {
-            setPadding(0, dp(24), 0, 0)
+        (face.parent as? ViewGroup)?.removeView(face)
+        center.addView(face, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        face.screen(mood)
+        if (title.isNotEmpty()) center.addView(text(title, 56f, bold = true, color = ink()))
+        if (body.isNotEmpty()) center.addView(text(body, 32f, color = tone(0xB3)).apply {
+            tag = BODY_TAG
+            setPadding(0, dp(16), 0, 0)
         })
+
+        val left = sideColumn()
+        if (onResident != null) for ((name, tag) in CARD_BUTTONS) left.addView(pill(name, 56f) { onResident(name, tag) }, sideCell(dp(170)))
+        val right = sideColumn()
+        if (onGame != null) for ((label, type) in GAME_BUTTONS) right.addView(pill(label, 30f) { onGame(label, type) }, sideCell(dp(120)))
+        if (onCancel != null) right.addView(pill("취소", 30f) { onCancel() }, sideCell(dp(120)))
+
+        val box = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        box.addView(left, LinearLayout.LayoutParams(dp(SIDE_DP), LinearLayout.LayoutParams.MATCH_PARENT))
+        box.addView(center, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
+        box.addView(right, LinearLayout.LayoutParams(dp(SIDE_DP), LinearLayout.LayoutParams.MATCH_PARENT))
         stage.addView(box, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         return box
     }
+
+    private fun sideColumn() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER
+        setPadding(dp(24), dp(24), dp(24), dp(24))
+    }
+
+    private fun sideCell(height: Int) =
+        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, height).apply { setMargins(0, dp(14), 0, dp(14)) }
 
     private fun renderStatus() {
         val server = if (connected) "서버 연결됨" else "서버 연결 중"
@@ -317,23 +326,23 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
     }
 
     private fun buildLayout(): View {
-        val root = FrameLayout(this).apply { setBackgroundColor(Color.WHITE) }
+        // 말풍선이 화면 위를 덮으므로 얼굴은 그 아래에서 그린다
+        face = FaceView(this).apply { setPadding(0, dp(110), 0, dp(8)) }
+        root = FrameLayout(this)
         // 상태 줄은 화면 아래에 따로 둔다: 게임 화면 위에 겹치면 아래쪽 버튼(스트룹 "시작하기")을 가린다
         val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(column, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         stage = FrameLayout(this)
         column.addView(stage, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
-        speech = text("", 40f, color = Color.WHITE).apply {
-            setBackgroundColor(Color.argb(0xE6, 0x17, 0x70, 0x6F))
+        speech = text("", 40f).apply {
             setPadding(dp(32), dp(20), dp(32), dp(20))
             visibility = View.INVISIBLE
         }
         root.addView(speech, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP))
 
-        status = text("", 16f, color = Color.rgb(0x66, 0x66, 0x66)).apply {
+        status = text("", 16f).apply {
             gravity = Gravity.START
-            setBackgroundColor(Color.argb(0xCC, 0xF5, 0xF5, 0xF5))
             setPadding(dp(16), dp(6), dp(16), dp(6))
             setOnLongClickListener {
                 setup.visibility = View.VISIBLE
@@ -343,10 +352,53 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
         }
         column.addView(status, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
+        themeButton = pill("", 22f) { toggleTheme() }.apply {
+            minHeight = dp(64)
+            setPadding(dp(28), 0, dp(28), 0)
+        }
+        root.addView(themeButton, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END,
+        ).apply { setMargins(0, dp(16), dp(16), 0) })
+
         setup = buildSetup()
         root.addView(setup, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        applyTheme()
         return root
     }
+
+    private fun toggleTheme() {
+        light = !light
+        getPreferences(MODE_PRIVATE).edit().putBoolean(PREF_LIGHT, light).apply()
+        applyTheme()
+    }
+
+    /** 다크(검은 바탕·민트)와 라이트(흰 바탕·검정) 색을 칠한다. 지금 화면은 다시 만들지 않고 색만 바꾼다(스트룹은 자기 색). */
+    private fun applyTheme() {
+        root.setBackgroundColor(background())
+        face.ink = ink()
+        speech.setTextColor(ink())
+        speech.setBackgroundColor((0xCC shl 24) or (background() and 0xFFFFFF))
+        status.setTextColor(if (light) Color.rgb(0x66, 0x66, 0x66) else Color.rgb(0x88, 0x88, 0x88))
+        status.setBackgroundColor(if (light) Color.rgb(0xEE, 0xEE, 0xEE) else Color.rgb(0x11, 0x11, 0x11))
+        themeButton.text = if (light) "다크 모드" else "라이트 모드"
+        stylePill(themeButton)
+        val screen = stage.getChildAt(0)
+        if (screen != null && screen !is StroopView) recolor(screen)
+    }
+
+    private fun recolor(view: View) {
+        when (view) {
+            is Button -> stylePill(view)
+            is TextView -> view.setTextColor(if (view.tag == BODY_TAG) tone(0xB3) else ink())
+            is ViewGroup -> for (i in 0 until view.childCount) recolor(view.getChildAt(i))
+        }
+    }
+
+    private fun ink() = if (light) Color.rgb(0x11, 0x11, 0x11) else FaceView.MINT
+
+    private fun background() = if (light) Color.WHITE else Color.BLACK
+
+    private fun tone(alpha: Int) = (alpha shl 24) or (ink() and 0xFFFFFF)
 
     private fun text(value: String, size: Float, bold: Boolean = false, color: Int = Color.rgb(0x1B, 0x2A, 0x2F)) =
         TextView(this).apply {
@@ -361,6 +413,32 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
         text = label
         textSize = 22f
         setOnClickListener { onClick() }
+    }
+
+    /** 얼굴과 같은 민트색 테두리·글씨의 둥근 버튼(대기·걷기 화면용). 설정 화면은 button()을 그대로 쓴다. */
+    private fun pill(label: String, size: Float, onClick: () -> Unit) = Button(this).apply {
+        text = label
+        textSize = size
+        typeface = Typeface.DEFAULT_BOLD
+        isAllCaps = false
+        minHeight = dp(110)
+        stateListAnimator = null
+        stylePill(this)
+        setOnClickListener { onClick() }
+    }
+
+    private fun stylePill(button: Button) {
+        button.setTextColor(ink())
+        button.background = StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_pressed), pillShape(0x40))
+            addState(intArrayOf(), pillShape(0x14))
+        }
+    }
+
+    private fun pillShape(fillAlpha: Int) = GradientDrawable().apply {
+        cornerRadius = dp(999).toFloat()
+        setColor(tone(fillAlpha))
+        setStroke(dp(2), tone(0x99))
     }
 
     private fun savedVoiceMode(): VoiceMode {
@@ -392,6 +470,8 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
      *   화면이 다시 만들어질 때 다른 자리가 다시 저장되지 않도록 처리한 뒤 intent에서 지운다.
      * --es dump locations: 저장된 위치별 좌표·방향과 지금 자세를 로그(TemiRobot)에 남긴다.
      * --es pose x,y,각도: 지도 좌표로 가서 그 방향을 본다(같은 x,y면 제자리 회전). --es repose 1: 손으로 옮긴 뒤 위치를 다시 잡는다.
+     * --es face <표정>: FaceView.Mood 이름(예: cheer, worried)의 표정을 4초 보여 준다.
+     * --es face_say <문장>: 소리 없이 그 문장을 말하는 것처럼 말풍선·얼굴만 3초 보여 준다(표정 시험·시연용).
      */
     private fun applyVoiceExtra(intent: Intent?) {
         when (intent?.getStringExtra("voice")) {
@@ -419,6 +499,16 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
             } else {
                 Log.w(TAG, "pose needs x,y,degrees")
             }
+        }
+        intent?.getStringExtra("face")?.let { name ->
+            intent.removeExtra("face")
+            val mood = FaceView.Mood.values().firstOrNull { it.name.equals(name, ignoreCase = true) }
+            if (mood != null) face.pose(mood) else Log.w(TAG, "unknown face: $name")
+        }
+        intent?.getStringExtra("face_say")?.let { text ->
+            intent.removeExtra("face_say")
+            onSaying(text, false)
+            main.postDelayed({ onSaying(null, false) }, FACE_SAY_MS)
         }
         when (intent?.getStringExtra("dump")) {
             "locations" -> Log.i(TAG, "locations:\n${robot.describeLocations()}")
@@ -492,6 +582,10 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
         private const val PREF_INPUT = "speech_input"
         private const val HEARTBEAT_MS = 60_000L
         private const val PICK_TIMEOUT_MS = 30_000L
+        private const val FACE_SAY_MS = 3_000L
+        private const val SIDE_DP = 240
+        private const val PREF_LIGHT = "light_mode"
+        private const val BODY_TAG = "body"
         val REQUIRED_LOCATIONS = listOf("보행_측정", "보행_시작", "보행_끝")
         val CARD_BUTTONS = listOf("A" to "RFID-A-0001", "B" to "RFID-B-0002")
         val GAME_BUTTONS = listOf("두더지 게임" to "whack", "스트룹 게임" to "stroop")

@@ -36,7 +36,7 @@ class RobotGateway(
 
     interface Events {
         fun onReady()
-        fun onSaying(text: String?)
+        fun onSaying(text: String?, ask: Boolean)
         fun onHeard(text: String)
         fun onCall(name: String?, state: String?)
         fun onNotice(text: String)
@@ -142,14 +142,14 @@ class RobotGateway(
         player?.release()
         player = null
         robot.cancelAllTtsRequests()
-        events.onSaying(null)
+        events.onSaying(null, false)
     }
 
     private fun next() {
         if (speaking != null) return
         val line = lines.poll() ?: return
         speaking = line
-        events.onSaying(line.text)
+        events.onSaying(line.text, line is Line.Ask)
         if (line is Line.Ask && speechInput == SpeechInput.TEMI) {
             pendingAsk = line.id
             robot.askQuestion(line.text)
@@ -210,7 +210,7 @@ class RobotGateway(
     private fun finishLine() {
         speaking = null
         speakingTts = null
-        events.onSaying(null)
+        events.onSaying(null, false)
         main.post { next() }
     }
 
