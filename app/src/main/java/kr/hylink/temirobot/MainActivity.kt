@@ -39,6 +39,7 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
     private lateinit var status: TextView
     private lateinit var setup: LinearLayout
     private lateinit var setupInfo: TextView
+    private var face: FaceView? = null
     private var connected = false
     private var lastCommand = "-"
     private var notice = ""
@@ -129,6 +130,7 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
     override fun onSaying(text: String?) {
         if (text != null) speech.text = text
         speech.visibility = if (text == null) View.INVISIBLE else View.VISIBLE
+        face?.talking = text != null
     }
 
     override fun onHeard(text: String) {
@@ -157,9 +159,17 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
     }
 
     private fun showIdle() {
-        val box = showMessage("걷기 검사", "카드를 찍거나 이름을 누르면 시작해요")
+        val box = showMessage("", "카드를 찍거나 이름을 누르면 시작해요")
+        // 말풍선 띠가 화면 위를 덮으므로 얼굴은 그 아래에서 그린다
+        val idleFace = FaceView(this).apply {
+            setPadding(0, dp(110), 0, dp(8))
+            talking = speech.visibility == View.VISIBLE
+        }
+        face = idleFace
+        box.addView(idleFace, 0, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         box.addView(residentButtons { name, tag -> scanCard(name, tag) })
         box.addView(gameButtons { label, type -> pickPlayer(label, type) })
+        box.setPadding(0, 0, 0, dp(32))
     }
 
     private fun residentButtons(onPick: (String, String) -> Unit) = LinearLayout(this).apply {
@@ -247,7 +257,8 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
             gravity = Gravity.CENTER
             setBackgroundColor(Color.WHITE)
         }
-        box.addView(text(title, 64f, bold = true))
+        face = null
+        if (title.isNotEmpty()) box.addView(text(title, 64f, bold = true))
         if (body.isNotEmpty()) box.addView(text(body, 36f, color = Color.rgb(0x55, 0x55, 0x55)).apply {
             setPadding(0, dp(24), 0, 0)
         })
