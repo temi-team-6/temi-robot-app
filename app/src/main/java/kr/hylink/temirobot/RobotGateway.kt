@@ -56,6 +56,7 @@ class RobotGateway(
     private var pendingAsk: String? = null
     private var goingTo: String? = null
     private var tiltBeforeMove: Int? = null
+    private var tiltBeforeCall: Int? = null
     private var lastTilt: Int? = null
     private var lastPosition: Position? = null
     private var restYaw: Float? = null
@@ -303,6 +304,7 @@ class RobotGateway(
     // 영상통화: Temi 내장 통화. 서버의 요양사 이름과 같은 이름의 Temi 연락처로 건다.
 
     fun videoCall(staffId: Int, name: String) {
+        val before = tiltBeforeCall ?: lastTilt  // 안 받아 다음 요양사에게 이어 거는 통화도 처음 각도로 되돌린다
         call?.finish(false)
         val contact = if (ready) robot.allContact.firstOrNull { it.name.trim() == name.trim() } else null
         if (contact == null) {
@@ -310,9 +312,19 @@ class RobotGateway(
             send("video_call.result", JSONObject().put("staff_id", staffId).put("answered", false), null)
             return
         }
+        tiltBeforeCall = before
+        lookDown()
         events.onCall(name, "ringing")
         val sessionId = robot.startTelepresence(name, contact.userId)
         call = CallWatch(staffId, name, sessionId).also { it.watch() }
+    }
+
+    /** 영상통화는 넘어지거나 주저앉은 사람을 비춘다. 요양사가 바닥을 볼 수 있게 고개를 끝까지 내린다. */
+    private fun lookDown() = robot.tiltAngle(CALL_TILT_DEG)
+
+    private fun restoreTiltAfterCall() {
+        tiltBeforeCall?.let { robot.tiltAngle(it) }
+        tiltBeforeCall = null
     }
 
     private inner class CallWatch(val staffId: Int, val name: String, sessionId: String) :
@@ -328,9 +340,13 @@ class RobotGateway(
         override fun onTelepresenceStatusChanged(callState: CallState) {
             main.post {
                 when (callState.state) {
-                    CallState.State.STARTED -> finish(true)
+                    CallState.State.STARTED -> {
+                        lookDown()  // 통화 화면이 뜨며 고개가 바뀌었을 수 있어 연결된 뒤에도 내린다
+                        finish(true)
+                    }
                     CallState.State.DECLINED, CallState.State.ENDED -> {
                         if (!reported) finish(false)
+                        restoreTiltAfterCall()
                         events.onCall(null, null)
                     }
                     null -> Unit
@@ -344,6 +360,7 @@ class RobotGateway(
             main.removeCallbacks(timeout)
             if (!answered) {
                 robot.removeOnTelepresenceStatusChangedListener(this)
+                restoreTiltAfterCall()
                 events.onCall(null, null)
             } else {
                 events.onCall(name, "answered")
@@ -355,6 +372,7 @@ class RobotGateway(
     companion object {
         private const val TAG = "RobotGateway"
         private const val CALL_TIMEOUT_MS = 40_000L
+        private const val CALL_TILT_DEG = -30  // SDK가 허용하는 가장 아래(50~-30)
         private const val MAP_PERMISSION_REQUEST = 1
         private const val TURN_LOG_RAD = 0.26f
     }
