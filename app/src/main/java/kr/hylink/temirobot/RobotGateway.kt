@@ -9,7 +9,9 @@ import com.robotemi.sdk.Robot
 import com.robotemi.sdk.TtsRequest
 import com.robotemi.sdk.listeners.OnGoToLocationStatusChangedListener
 import com.robotemi.sdk.listeners.OnRobotReadyListener
+import com.robotemi.sdk.listeners.OnTelepresenceEventChangedListener
 import com.robotemi.sdk.listeners.OnTelepresenceStatusChangedListener
+import com.robotemi.sdk.model.CallEventModel
 import com.robotemi.sdk.navigation.listener.OnCurrentPositionChangedListener
 import com.robotemi.sdk.navigation.model.Position
 import com.robotemi.sdk.permission.Permission
@@ -327,31 +329,60 @@ class RobotGateway(
         tiltBeforeCall = null
     }
 
+    /**
+     * 건 통화가 연결됐는지·끝났는지 본다. Temi는 통화 상태를 두 가지로 알린다: 예전 방식(CallState: STARTED·ENDED·DECLINED)과
+     * 새 방식(CallEventModel: 걸기/받기, 시작/끝). 2026-12-20 통화에서는 요양사가 받아 통화했는데 예전 방식 신호가 하나도 오지 않아
+     * 40초 뒤 '안 받음'으로 보고했다. 그래서 둘 다 듣고, 어느 쪽이든 먼저 온 신호를 쓴다. 오는 신호는 모두 로그에 남긴다.
+     */
     private inner class CallWatch(val staffId: Int, val name: String, sessionId: String) :
-        OnTelepresenceStatusChangedListener(sessionId) {
+        OnTelepresenceStatusChangedListener(sessionId), OnTelepresenceEventChangedListener {
         private var reported = false
         private val timeout = Runnable { finish(false) }
 
         fun watch() {
             robot.addOnTelepresenceStatusChangedListener(this)
+            robot.addOnTelepresenceEventChangedListener(this)
             main.postDelayed(timeout, CALL_TIMEOUT_MS)
         }
 
         override fun onTelepresenceStatusChanged(callState: CallState) {
+            Log.i(TAG, "call status: ${callState.state} ($callState)")
             main.post {
                 when (callState.state) {
-                    CallState.State.STARTED -> {
-                        lookDown()  // 통화 화면이 뜨며 고개가 바뀌었을 수 있어 연결된 뒤에도 내린다
-                        finish(true)
-                    }
-                    CallState.State.DECLINED, CallState.State.ENDED -> {
-                        if (!reported) finish(false)
-                        restoreTiltAfterCall()
-                        events.onCall(null, null)
-                    }
+                    CallState.State.STARTED -> started()
+                    CallState.State.DECLINED, CallState.State.ENDED -> ended()
                     null -> Unit
                 }
             }
+        }
+
+        override fun onTelepresenceEventChanged(callEventModel: CallEventModel) {
+            Log.i(TAG, "call event: type=${callEventModel.type} state=${callEventModel.state} " +
+                "session=${callEventModel.sessionId}")
+            if (callEventModel.type != CallEventModel.TYPE_OUTGOING) return
+            main.post {
+                when (callEventModel.state) {
+                    CallEventModel.STATE_STARTED -> started()
+                    CallEventModel.STATE_ENDED -> ended()
+                }
+            }
+        }
+
+        private fun started() {
+            lookDown()  // 통화 화면이 뜨며 고개가 바뀌었을 수 있어 연결된 뒤에도 내린다
+            finish(true)
+        }
+
+        private fun ended() {
+            if (!reported) finish(false)
+            stopWatching()
+            restoreTiltAfterCall()
+            events.onCall(null, null)
+        }
+
+        private fun stopWatching() {
+            robot.removeOnTelepresenceStatusChangedListener(this)
+            robot.removeOnTelepresenceEventChangedListener(this)
         }
 
         fun finish(answered: Boolean) {
@@ -359,7 +390,7 @@ class RobotGateway(
             reported = true
             main.removeCallbacks(timeout)
             if (!answered) {
-                robot.removeOnTelepresenceStatusChangedListener(this)
+                stopWatching()
                 restoreTiltAfterCall()
                 events.onCall(null, null)
             } else {
