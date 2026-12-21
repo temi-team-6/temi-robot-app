@@ -1,5 +1,6 @@
 package kr.hylink.temirobot
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -37,6 +38,9 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
 
     private lateinit var link: ServerLink
     private lateinit var robot: RobotGateway
+    private lateinit var mic: QuestionMic
+    private var question: String? = null
+    private var foreground = false
     private lateinit var stage: FrameLayout
     private lateinit var speech: TextView
     private lateinit var status: TextView
@@ -70,6 +74,11 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
         robot.speechInput = savedSpeechInput()
         robot.voiceBaseUrl = httpBase() + "/twin/voice"
         link = ServerLink(BuildConfig.SERVER_URL, BuildConfig.TEMI_TOKEN, this)
+        mic = QuestionMic(this, "${httpBase()}/api/speech", ::onNotice) { id, text ->
+            // 서버는 현재 질문 번호와 일치하는 답만 받는다.
+            onHeard(text)
+            link.send("speech.heard", JSONObject().put("text", text), id)
+        }
 
         robot.attach()
         link.start()
@@ -85,7 +94,24 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
         applyVoiceExtra(intent)
     }
 
+    override fun onResume() {
+        super.onResume()
+        foreground = true
+    }
+
+    override fun onPause() {
+        foreground = false
+        stopListening()
+        super.onPause()
+    }
+
+    private fun stopListening() {
+        question = null
+        mic.cancel()
+    }
+
     override fun onDestroy() {
+        mic.close()
         main.removeCallbacks(heartbeat)
         link.stop()
         robot.detach()
@@ -100,6 +126,7 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
     }
 
     override fun onDisconnected(reason: String) {
+        stopListening()
         connected = false
         robot.resetSpeech()
         notice = "서버 연결 끊김: $reason"
@@ -110,6 +137,7 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
         val type = msg.optString("type")
         val id = msg.optString("id")
         val p = msg.optJSONObject("payload") ?: JSONObject()
+        if (type.startsWith("temi.")) stopListening()
         if (type != "pong") {
             lastCommand = type
             Log.i(TAG, "<- $type $p")
@@ -118,7 +146,10 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
             "hello", "pong" -> Unit
             "error" -> notice = "서버 오류: ${p.optString("message")}"
             "temi.say" -> robot.say(id, p.optString("text"))
-            "temi.ask" -> robot.ask(id, p.optString("text"))
+            "temi.ask" -> {
+                if (foreground && robot.speechInput == SpeechInput.TEMI_MIC) question = id
+                robot.ask(id, p.optString("text"))
+            }
             "temi.show" -> show(p)
             "temi.goto" -> robot.goTo(p.optString("location"))
             "temi.video_call" -> robot.videoCall(p.optInt("staff_id"), p.optString("name"))
@@ -138,6 +169,13 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
         if (text != null) speech.text = text
         speech.visibility = if (text == null) View.INVISIBLE else View.VISIBLE
         face.saying(text, ask)
+    }
+
+    override fun onQuestionFinished(id: String) {
+        if (foreground && connected && question == id) {
+            question = null
+            mic.listen(id)
+        }
     }
 
     override fun onHeard(text: String) {
@@ -284,7 +322,7 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
         } else emptyList()
         val locations = if (missing.isEmpty()) "" else " · 저장 안 된 위치: ${missing.joinToString()}"
         val voice = if (robot.voiceMode == VoiceMode.TEMI_TTS) "Temi 음성" else "서버 음성"
-        val input = if (robot.speechInput == SpeechInput.PI_MIC) "듣기: Pi 마이크" else "듣기: Temi"
+        val input = "듣기: ${robot.speechInput.label}"
         status.text = "$server · $robotState · $voice · $input · 마지막 명령 $lastCommand$locations" +
             if (notice.isEmpty()) "" else "\n$notice"
         if (setup.visibility == View.VISIBLE) renderSetup()
@@ -295,7 +333,7 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
     private fun renderSetup() {
         setupInfo.text = "저장된 위치: ${robot.locations().joinToString().ifEmpty { "없음" }}\n" +
             "음성: ${if (robot.voiceMode == VoiceMode.TEMI_TTS) "Temi 음성(기본)" else "서버 음성 파일(없는 문장은 Temi 음성)"}\n" +
-            "듣기: ${if (robot.speechInput == SpeechInput.PI_MIC) "Pi 마이크(기본, Temi는 말만 함)" else "Temi 내장 인식"}"
+            "듣기: ${robot.speechInput.label}"
     }
 
     private fun buildSetup(): LinearLayout = LinearLayout(this).apply {
@@ -318,7 +356,8 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
             setVoiceMode(if (robot.voiceMode == VoiceMode.TEMI_TTS) VoiceMode.SERVER_AUDIO else VoiceMode.TEMI_TTS)
         })
         more.addView(button("듣기 방식 바꾸기") {
-            setSpeechInput(if (robot.speechInput == SpeechInput.PI_MIC) SpeechInput.TEMI else SpeechInput.PI_MIC)
+            val inputs = SpeechInput.values()
+            setSpeechInput(inputs[(robot.speechInput.ordinal + 1) % inputs.size])
         })
         more.addView(button("키오스크 앱으로 지정") { robot.requestKiosk() })
         more.addView(button("닫기") { visibility = View.GONE })
@@ -458,8 +497,13 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
     }
 
     private fun setSpeechInput(input: SpeechInput) {
+        stopListening()
         robot.speechInput = input
         getPreferences(MODE_PRIVATE).edit().putString(PREF_INPUT, input.name).apply()
+        if (input == SpeechInput.TEMI_MIC &&
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 41)
+        }
         renderStatus()
     }
 
@@ -481,7 +525,9 @@ class MainActivity : Activity(), ServerLink.Listener, RobotGateway.Events {
         when (intent?.getStringExtra("input")) {
             "pi" -> setSpeechInput(SpeechInput.PI_MIC)
             "temi" -> setSpeechInput(SpeechInput.TEMI)
+            "mic" -> setSpeechInput(SpeechInput.TEMI_MIC)
         }
+        intent?.removeExtra("input")
         if (intent?.getStringExtra("demo") == "stroop") {
             demo = true
             showGame(0, "stroop", 1)

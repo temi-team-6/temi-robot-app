@@ -27,7 +27,9 @@ import kotlin.math.sin
 
 enum class VoiceMode { TEMI_TTS, SERVER_AUDIO }
 
-enum class SpeechInput { PI_MIC, TEMI }
+enum class SpeechInput(val label: String) {
+    PI_MIC("Pi 마이크"), TEMI("Temi 내장 인식"), TEMI_MIC("Temi 마이크 · 서버 전사")
+}
 
 /** 서버 명령을 Temi SDK 호출로 바꾸고, SDK 결과를 서버 메시지로 돌려준다. 판단 로직은 두지 않는다. */
 class RobotGateway(
@@ -40,6 +42,7 @@ class RobotGateway(
         fun onReady()
         fun onSaying(text: String?, ask: Boolean)
         fun onHeard(text: String)
+        fun onQuestionFinished(id: String)
         fun onCall(name: String?, state: String?)
         fun onNotice(text: String)
     }
@@ -175,7 +178,7 @@ class RobotGateway(
         player = mp
         mp.setAudioStreamType(AudioManager.STREAM_MUSIC)
         mp.setOnPreparedListener { it.start() }
-        mp.setOnCompletionListener { spoken(line) }
+        mp.setOnCompletionListener { spoken(line, completed = true) }
         mp.setOnErrorListener { _, what, _ ->
             Log.w(TAG, "server audio failed ($what), falling back to Temi TTS")
             mp.release()
@@ -196,18 +199,21 @@ class RobotGateway(
                 if (ttsRequest.status != TtsRequest.Status.COMPLETED) {
                     events.onNotice("Temi 말하기 ${ttsRequest.status}: ${line.text}")
                 }
-                spoken(line)
+                spoken(line, completed = ttsRequest.status == TtsRequest.Status.COMPLETED)
             }
             else -> Unit
         }
     }
 
-    private fun spoken(line: Line) {
+    private fun spoken(line: Line, completed: Boolean) {
         if (speaking !== line) return
         player?.release()
         player = null
         if (line is Line.Say) send("temi.say_done", JSONObject(), line.id)
         finishLine()
+        if (completed && line is Line.Ask && speechInput == SpeechInput.TEMI_MIC && lines.isEmpty()) {
+            events.onQuestionFinished(line.id)
+        }
     }
 
     private fun finishLine() {
@@ -220,8 +226,8 @@ class RobotGateway(
     override fun onAsrResult(asrResult: String) {
         val text = asrResult.trim()
         robot.finishConversation()
-        if (speechInput == SpeechInput.PI_MIC) {
-            Log.i(TAG, "Temi heard '$text' but speech input is the Pi mic; not sent")
+        if (speechInput != SpeechInput.TEMI) {
+            Log.i(TAG, "ignored built-in ASR for $speechInput")
             return
         }
         if (text.isEmpty()) return
